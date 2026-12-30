@@ -1,4 +1,4 @@
-# 设笺 · Persona v0.1.0
+# 设笺 · Persona v0.1.1
 弥弥 & Vesper · SillyTavern 安全测试版
 
 ## 安装（标准酒馆第三方扩展）
@@ -8,8 +8,14 @@
 ```sh
 cd ~/SillyTavern
 mkdir -p data/default-user/extensions
-unzip -n /sdcard/Download/Extension-Persona-Manager-v0.1.0.zip -d data/default-user/extensions
+unzip -n /sdcard/Download/Extension-Persona-Manager-v0.1.1.zip -d data/default-user/extensions
 ```
+
+## v0.1.1 更新
+- 面板使用独立 Shadow DOM 和原生 dialog 顶层；隔离酒馆主题通用选择器，避免面板被外部布局压缩。
+- 明确手机视口高度，标题与切换栏固定，内容区及列表内部可滚动；底部状态与下载入口保留。
+- 保留原有 UU/CHAR 管理、导出、归档校验、恢复测试和禁用删除的安全锁。本次不修改这些数据操作逻辑。
+- 已安装旧版：解压后将同名 Persona-Manager 文件夹内的文件覆盖到原扩展目录（不要安装第二份），重启或刷新酒馆。下方首次安装命令中的 -n 不适用于更新。
 
 ## 建议测试流程（请勿用唯一绝版卡做破坏性测试）
 1. 先通过酒馆本身进行原生全量备份，并确认下载 ZIP 可读。该文件可能含敏感配置和密钥，仅私下保存。

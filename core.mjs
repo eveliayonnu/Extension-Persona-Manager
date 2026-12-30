@@ -1,4 +1,4 @@
-export const VERSION='0.1.0', FORMAT='SHEJIAN-ARCHIVE-1', MAX_TOTAL=300*1024*1024;
+export const VERSION='0.1.1', FORMAT='SHEJIAN-ARCHIVE-1', MAX_TOTAL=300*1024*1024;
 const en=new TextEncoder(),de=new TextDecoder('utf-8',{fatal:true});
 export const bytes=x=>typeof x==='string'?en.encode(x):x instanceof Uint8Array?x:new Uint8Array(x);
 export const jsonBytes=x=>bytes(JSON.stringify(x,null,2));
