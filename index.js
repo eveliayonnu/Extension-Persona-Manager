@@ -19,8 +19,8 @@ function filtered(){let list=rows();const q=state.search.trim().toLocaleLowerCas
 function render(){if(!panel)return;try{const all=rows(),list=filtered(),sel=state.sel[state.tab];for(const id of sel)if(!all.some(r=>r.id===id))sel.delete(id);Q('tab-uu').classList.toggle('on',state.tab==='uu');Q('tab-char').classList.toggle('on',state.tab==='char');Q('favorite').hidden=state.tab==='uu';Q('chats-sort').hidden=state.tab==='uu';Q('count').textContent='已选 '+sel.size+' / '+all.length+' 项';Q('list').replaceChildren();if(!list.length)Q('list').append(el('div','sj-empty','没有符合条件的项目'));const counts=new Map();all.forEach(r=>counts.set(r.name,(counts.get(r.name)??0)+1));for(const r of list){const label=el('label','sj-row'),box=el('input');box.type='checkbox';box.checked=sel.has(r.id);box.disabled=state.busy;box.onchange=()=>{box.checked?sel.add(r.id):sel.delete(r.id);Q('count').textContent='已选 '+sel.size+' / '+all.length+' 项';Q('export').disabled=!sel.size||state.busy;if(state.filter==='selected')render()};const img=el('img','sj-avatar');img.src=r.avatar;img.loading='lazy';img.alt='';img.onerror=()=>{img.removeAttribute('src');img.classList.add('fallback')};const col=el('div','sj-info'),name=el('strong','',r.name);col.append(name);const sub=[r.active?'当前使用':null,r.default?'默认 UU':null,r.favorite?'收藏':null,counts.get(r.name)>1?'同名 '+counts.get(r.name):null,...(r.tags??[])].filter(Boolean);if(sub.length)col.append(el('small','',sub.join(' · ')));col.append(el('small','',r.desc?String(r.desc).replace(/\s+/g,' ').slice(0,110):r.id));label.append(box,img,col);Q('list').append(label)}
 Q('export').disabled=state.busy||!sel.size;Q('out-format').querySelector('[value=raw]').hidden=state.tab==='uu';Q('out-format').querySelector('[value=txt]').hidden=state.tab==='char';if(state.tab==='uu'&&Q('out-format').value==='raw'||state.tab==='char'&&Q('out-format').value==='txt')Q('out-format').value='archive';formatUi()}catch(e){status(e.message,true)}}
 function switchTab(tab){if(state.busy)return;state.tab=tab;Q('pw').value='';state.search='';state.filter='all';state.sort='name';Q('search').value='';Q('filter').value='all';Q('sort').value='name';render()}
-function formatUi(){Q('pw-wrap').hidden=Q('out-format').value!=='fleur'}
-function output(blob,name){if(state.out)URL.revokeObjectURL(state.out);state.out=URL.createObjectURL(blob);const a=Q('download');a.href=state.out;a.download=name;a.textContent='下载 '+name;a.hidden=false;a.click()}
+function formatUi(){Q('pw-wrap').hidden=Q('out-format').value!=='fleur';Q('volume-wrap').hidden=Q('out-format').value!=='archive'}
+function output(blob,name,auto=true){if(state.out)URL.revokeObjectURL(state.out);state.out=URL.createObjectURL(blob);const a=Q('download');a.href=state.out;a.download=name;a.textContent='下载 '+name;a.hidden=false;if(auto)a.click()}
 const stamp=()=>new Date().toISOString().replace(/[:.]/g,'-');
 const stem=(r,i)=>String(i+1).padStart(3,'0')+'_'+safeName(r.name);
 function assertIdle(){const c=context();if(c.isGenerating===true||(typeof c.isGenerating==='function'&&c.isGenerating()===true))throw Error('请先停止生成并保存当前编辑');}
@@ -30,6 +30,17 @@ async function readPersona(r){const p=personaSettings();if(!Object.hasOwn(p.pers
 async function readChar(r){fileId(r.id,'.png');const raw=await rawFile('/characters/',r.id);const card=requireCard(raw),full=await post('/api/characters/get',{avatar_url:r.id});if(!full?.name||cardName(card)!==full.name)throw Error('原始 PNG 与酒馆角色数据不一致：'+r.name);return {raw,card,full}}
 function namesFromChat(text){try{const head=JSON.parse(text.split(/\r?\n/,1)[0]);const w=head.chat_metadata?.world_info;return typeof w==='string'&&w?[w]:[]}catch{return []}}
 function worldNamesFor(r,full){const name=r.id.replace(/\.png$/i,'');const names=[full?.data?.extensions?.world,...(worldMod?.world_info?.charLore?.find(x=>x.name===name||x.name===r.id)?.extraBooks??[]),...(worldMod?.selected_world_info??[])];return names.filter(x=>typeof x==='string'&&x)}
+function resolveWorldName(name){
+  try{return fileId(name)}catch{
+    if(typeof name!=='string'||/[\x00-\x1f]/.test(name)||name.split(/[\\/]/).some(x=>x.trim()==='..'||x.trim()==='.'))throw Error('世界书名称不安全');
+    const names=worldMod?.world_names;
+    if(!Array.isArray(names))throw Error('特殊字符世界书：酒馆未提供实际名称列表');
+    const variants=new Set([name.replace(/[\\/]/g,''),name.replace(/[\\/]/g,'_'),name.replace(/\//g,'／').replace(/\\/g,'＼')]);
+    const matches=[...new Set(names.filter(x=>variants.has(x)))].filter(x=>{try{fileId(x);return true}catch{return false}});
+    if(matches.length!==1)throw Error('特殊字符世界书：无法唯一匹配酒馆中的实际文件名');
+    return matches[0];
+  }
+}
 async function getWorld(name){fileId(name);const raw=await post('/api/worldinfo/get',{name});if(!raw||typeof raw!=='object'||!raw.entries)throw Error('无法读取关联世界书：'+name);return raw}
 async function chatList(id){
   fileId(id,'.png');
@@ -42,7 +53,7 @@ async function readChat(id,file,group=false){
   for(const line of data.result.split(/\r?\n/).filter(x=>x.trim())){const obj=JSON.parse(line);if(!obj||typeof obj!=='object'||Array.isArray(obj))throw Error('聊天 JSONL 格式异常：'+file)}
   return data.result;
 }
-async function archiveSelection(list){
+async function archiveSelection(list,{collectOnly=false,startIndex=0,total=list.length}={}){
   const entries=[],records=[],failures=[],requested=list.map(r=>({kind:r.type,id:r.id,name:r.name}));
   const notes=['原始 PNG 由酒馆原文件路径读取，未使用会清理私有字段的普通导出接口。','聊天 JSONL 通过原生导出接口读取；外部世界书为 JSON 快照。群组、标签及 UU 关联为恢复参考，未验证自动完整还原。','本包仅覆盖受支持的归档范围。必须保留原生全量备份；当前绝不删除任何原数据。'];
   let sum=0;
@@ -57,10 +68,10 @@ async function archiveSelection(list){
   }
   function add(path,data){return addMany([{path,data}])[0]}
   for(let i=0;i<list.length;i++){
-    const r=list[i],base=stem(r,i),worlds=new Set();
+    const r=list[i],base=stem(r,i+startIndex),worlds=new Set();
     const mark=(stage,e)=>{failures.push({kind:r.type,id:r.id,name:r.name,stage,error:String(e?.message??e).slice(0,400)});};
     const attempt=async(stage,fn)=>{try{return await fn()}catch(e){mark(stage,e);return undefined}};
-    const progress=msg=>setText('归档 '+(i+1)+' / '+list.length+' · '+r.name+' · '+msg+'（问题 '+failures.length+'）');
+    const progress=msg=>setText('归档 '+(i+1+startIndex)+' / '+total+' · '+r.name+' · '+msg+'（问题 '+failures.length+'）');
     progress('读取原始资料');
     if(r.type==='uu'){
       const info=await attempt('UU 头像与人设',async()=>{
@@ -71,7 +82,7 @@ async function archiveSelection(list){
       if(!info)continue;
       const {rec,record}=info;records.push(rec);
       if(record.descriptor?.lorebook)worlds.add(record.descriptor.lorebook);
-      for(const [j,w] of [...worlds].entries())await attempt('世界书 '+w,async()=>{const raw=await getWorld(w);rec.worlds.push({name:w,path:add(base+'/worlds/'+(j+1)+'_'+safeName(w)+'.json',jsonBytes(raw))})});
+      for(const [j,w] of [...worlds].entries())await attempt('世界书 '+w,async()=>{const resolved=resolveWorldName(w),raw=await getWorld(resolved);if(resolved!==w)mark('世界书名称核对 '+w,Error('已保存候选实际世界书 '+resolved+'，请确认关联'));rec.worlds.push({name:w,...(resolved!==w?{resolvedName:resolved}:{}),path:add(base+'/worlds/'+(j+1)+'_'+safeName(w)+'.json',jsonBytes(raw))})});
       continue;
     }
     // Save the original card independently of the runtime metadata and chat endpoint.
@@ -129,14 +140,48 @@ async function archiveSelection(list){
     });
     for(const [j,w] of [...worlds].entries()){
       progress('世界书 '+(j+1)+' / '+worlds.size);
-      await attempt('世界书 '+w,async()=>{const raw=await getWorld(w);rec.worlds.push({name:w,path:add(base+'/worlds/'+(j+1)+'_'+safeName(w)+'.json',jsonBytes(raw))})});
+      await attempt('世界书 '+w,async()=>{const resolved=resolveWorldName(w),raw=await getWorld(resolved);if(resolved!==w)mark('世界书名称核对 '+w,Error('已保存候选实际世界书 '+resolved+'，请确认关联'));rec.worlds.push({name:w,...(resolved!==w?{resolvedName:resolved}:{}),path:add(base+'/worlds/'+(j+1)+'_'+safeName(w)+'.json',jsonBytes(raw))})});
     }
   }
+  if(collectOnly)return {entries,records,failures,requested,notes};
   const report=archiveReport(requested,records,failures);
   const reportText=['设笺归档报告 v'+VERSION,report.status==='partial'?'部分归档 — 不可视为完整备份':'已完成支持范围内的归档 — 不代表完整恢复已验证','所选 '+requested.length+' 项；包含有效原始资料 '+records.length+' 项；完整 '+report.completeCount+' 项；待重试 '+report.retryCount+' 项','',...failures.map(f=>f.name+' ['+f.id+'] · '+f.stage+'：'+f.error),'','请保留原始数据及账号全量备份。重试生成独立 ZIP，不会合并或替换先前下载的文件。'].join('\n');
   entries.push({path:'归档报告.txt',data:bytes(reportText)});
   setText('已收集 '+records.length+' / '+list.length+' 项，正在进行 ZIP + SHA-256 二次校验…');
   return {blob:await makeArchive(entries,records,notes,report),report};
+}
+async function archiveVolumes(list,{target=100*1024*1024,onVolume}={}){
+  const hard=MAX_TOTAL-8*1024*1024,soft=Math.min(hard,Math.max(1,target-1024*1024));
+  const requested=list.map(r=>({kind:r.type,id:r.id,name:r.name})),allRecords=[],allFailures=[],volumes=[];
+  const batch=stamp();let parts=[],size=0,fileCount=0;
+  async function flush(last){
+    if(!parts.length)return;
+    const entries=parts.flatMap(p=>p.entries),records=parts.flatMap(p=>p.records),failures=parts.flatMap(p=>p.failures),reqs=parts.flatMap(p=>p.requested);
+    const report=archiveReport(reqs,records,failures);
+    report.volume={batch,index:volumes.length+1};
+    const name='设笺-'+(report.status==='partial'?'部分归档-':'归档-')+batch+'-第'+String(report.volume.index).padStart(2,'0')+'卷.zip';
+    entries.push({path:'归档报告.txt',data:bytes(reportText(report))});
+    setText('正在校验第 '+report.volume.index+' 卷…');
+    const blob=await makeArchive(entries,records,parts[0].notes,report);
+    const info={name,index:report.volume.index,size:blob.size,requestedCount:reqs.length,savedCount:records.length,retryCount:report.retryCount};
+    allRecords.push(...records);allFailures.push(...failures);volumes.push(info);
+    parts=[];size=0;fileCount=0;
+    await onVolume(blob,info,last,report);
+  }
+  for(let i=0;i<list.length;i++){
+    const p=await archiveSelection([list[i]],{collectOnly:true,startIndex:i,total:list.length});
+    const n=p.entries.reduce((s,e)=>s+bytes(e.data).length,0);
+    if(parts.length&&(size+n>soft||fileCount+p.entries.length>9000))await flush(false);
+    parts.push(p);size+=n;fileCount+=p.entries.length;
+    if(size>=soft)await flush(i===list.length-1);
+  }
+  await flush(true);
+  const report=archiveReport(requested,allRecords,allFailures);
+  report.volumes=volumes;report.batch=batch;
+  return report;
+}
+function reportText(report){
+  return ['设笺归档报告 v'+VERSION,report.status==='partial'?'部分归档 — 不可视为完整备份':'已完成支持范围内的归档 — 不代表完整恢复已验证','所选 '+report.requested.length+' 项；包含有效原始资料 '+report.savedCount+' 项；完整 '+report.completeCount+' 项；待重试 '+report.retryCount+' 项',...(report.volume?['分卷批次 '+report.volume.batch+' · 第 '+report.volume.index+' 卷']:[]),...(report.volumes??[]).map(v=>v.name+' · '+(v.size/1048576).toFixed(1)+' MiB · '+v.savedCount+'/'+v.requestedCount+' 项已收录'),'',...report.failures.map(f=>f.name+' ['+f.id+'] · '+f.stage+'：'+f.error),'','请保留原始数据及账号全量备份，逐卷确认实际下载并验证。重试生成独立 ZIP，不会合并或替换先前下载的文件。'].join('\n');
 }
 async function imagePixels(a){const b=new Blob([a],{type:pngMime(a)}),im=await createImageBitmap(b,{colorSpaceConversion:'none',premultiplyAlpha:'none'});try{if(im.width*im.height>16000000)throw Error('图片超过 1600 万像素');const c=document.createElement('canvas');c.width=im.width;c.height=im.height;const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(im,0,0);return {c,x,data:x.getImageData(0,0,c.width,c.height)}}finally{im.close()}}
 async function fleurImage(a,text,pw){const im=await createImageBitmap(new Blob([a],{type:pngMime(a)}));const c=document.createElement('canvas');try{const needed=Math.ceil((new TextEncoder().encode(text).length+56)*8/3),factor=Math.max(1,Math.sqrt(needed/(im.width*im.height))*1.03);c.width=Math.ceil(im.width*factor);c.height=Math.ceil(im.height*factor);if(c.width*c.height>16000000)throw Error('花笺容量不足');const x=c.getContext('2d',{willReadFrequently:true});x.fillStyle='#ffffff';x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);const image=x.getImageData(0,0,c.width,c.height);image.data.set(await encodeFleur(image.data,text,pw));x.putImageData(image,0,0);const b=await new Promise((res,rej)=>c.toBlob(v=>v?res(v):rej(Error('PNG 输出失败')),'image/png'));if(b.size>20*1024*1024)throw Error('花笺 PNG 超过20MB');const verified=await imagePixels(new Uint8Array(await b.arrayBuffer()));if(await decodeFleur(verified.data.data,pw)!==text)throw Error('花笺回读校验失败');return new Uint8Array(await b.arrayBuffer())}finally{im.close();c.width=c.height=1}}
@@ -146,17 +191,31 @@ function showReport(report){
   const box=Q('export-report'),list=Q('report-list');
   box.hidden=!report;if(!report)return;
   box.open=report.status==='partial';
-  Q('report-summary').textContent=(report.status==='partial'?'部分归档 · ':'归档报告 · ')+report.savedCount+'/'+report.requested.length+' 项已收录，'+report.retryCount+' 项待重试';
+  const emptyHints=new Set(report.failures.filter(f=>f.stage==='聊天清单'&&f.error.startsWith('服务端统计显示没有聊天')).map(f=>f.kind+'\0'+f.id)).size;Q('report-summary').textContent=(report.status==='partial'?'部分归档 · ':'归档报告 · ')+report.savedCount+'/'+report.requested.length+' 项已收录，'+report.retryCount+' 项待核对/重试'+(emptyHints?'（'+emptyHints+' 项无聊天迹象）':'');
   list.replaceChildren();
   if(report.failures.length)for(const f of report.failures){const row=el('div','sj-report-row');row.append(el('strong','',f.name+' · '+f.stage),el('small','',f.id+'：'+f.error));list.append(row)}
   else list.append(el('small','','所选项目的支持范围内资料均已读取；仍未验证完整恢复。'));
+  if(report.volumes)for(const v of report.volumes){list.prepend(el('small','',v.name+' · '+(v.size/1048576).toFixed(1)+' MiB · '+v.savedCount+'/'+v.requestedCount+' 项'));}
   Q('retry').hidden=report.retryCount===0;
 }
+function downloadReport(){
+  const r=state.lastReport;if(!r)return;
+  const u=URL.createObjectURL(new Blob([reportText(r)],{type:'text/plain;charset=utf-8'}));
+  const a=el('a');a.href=u;a.download='设笺-归档报告-'+stamp()+'.txt';panel.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+}
 async function runArchive(list){
-  const {blob,report}=await archiveSelection(list);
+  const target=Number(Q('volume-size').value)*1024*1024;
+  const report=await archiveVolumes(list,{target,onVolume:async(blob,info,last,partReport)=>{
+    output(blob,info.name);
+    showReport(partReport);
+    status('第 '+info.index+' 卷已校验，'+(info.size/1048576).toFixed(1)+' MiB。'+(last?'请确认实际下载。':'请确认该卷已经下载，再继续下一卷。'),partReport.status==='partial');
+    if(!last)await new Promise(resolve=>{
+      const b=Q('volume-next');b.hidden=false;b.disabled=false;
+      b.onclick=()=>{b.hidden=true;b.disabled=true;b.onclick=null;resolve()};
+    });
+  }});
   showReport(report);
-  output(blob,(report.status==='partial'?'设笺-部分归档-':'设笺归档-')+stamp()+'.zip');
-  status((report.status==='partial'?'部分归档（不可视为完整备份）':'支持范围内归档完成')+'：已收录 '+report.savedCount+'/'+report.requested.length+' 项，待重试 '+report.retryCount+' 项。请验证下载文件；原始资料未动。',report.status==='partial');
+  status((report.status==='partial'?'部分归档':'归档已生成')+'：共 '+report.volumes.length+' 卷，已收录 '+report.savedCount+'/'+report.requested.length+' 项，待重试 '+report.retryCount+' 项。请逐卷确认下载并验证，原始资料未动。',report.status==='partial');
 }
 async function retryArchive(){
   if(state.busy||!state.lastReport)return;
@@ -180,7 +239,72 @@ async function importChar(a){const expected=requireCard(a),form=new FormData();f
 async function testRestore(r,a){if(state.busy||!confirm('仅恢复「'+r.name+'」为一个新副本，测试酒馆导入接口。不覆盖、删除或恢复原聊天。继续？'))return;try{assertIdle();setBusy(true);status('正在测试恢复…');let result;if(r.kind==='char')result=await importChar(a.map.get(r.card));else if(r.kind==='uu')result=await importPersona(parseJSON(a.map.get(r.meta)),a.map.get(r.avatar));else throw Error('不支持的归档条目');status(result)}catch(e){status('恢复未确认成功：'+e.message,true)}finally{setBusy(false);render()}}
 async function importFleurFile(f){if(!f)return;Q('decoded-box').hidden=true;Q('restore-fleur').hidden=true;Q('restore-fleur').onclick=null;Q('decoded').value='';const pw=Q('import-pw').value;if(!pw){status('先输入花笺密码',true);return}try{setBusy(true);const a=new Uint8Array(await f.arrayBuffer());if(a.length>20*1024*1024)throw Error('花笺文件超过20MB');inspectPNG(a);const im=await imagePixels(a),text=await decodeFleur(im.data.data,pw);Q('decoded').value=text;Q('decoded-box').hidden=false;let obj;try{obj=JSON.parse(text)}catch{};Q('restore-fleur').hidden=!(obj?.format==='SHEJIAN-PERSONA-1');Q('restore-fleur').onclick=async()=>{if(!confirm('将花笺中的 UU 新建为独立人设？原来的 UU 不会被修改。'))return;try{setBusy(true);status(await importPersona(obj,a))}catch(e){status(e.message,true)}finally{setBusy(false);render()}};status('花笺内容验证成功，可复制文字。设笺 UU 格式可新建副本。')}catch(e){status(e.message,true)}finally{Q('import-pw').value='';setBusy(false)}}
 async function fullBackup(){if(state.busy||!confirm('下载酒馆原生账号全量备份？可能包含私密聊天、配置或 API 密钥等敏感数据，请仅保存在自己的设备。'))return;try{assertIdle();setBusy(true);status('正在向酒馆请求原生全量备份…');const me=await fetch('/api/users/me',{credentials:'same-origin',cache:'no-store'});if(!me.ok)throw Error('无法读取当前账号');const {handle}=await me.json();if(typeof handle!=='string'||!handle)throw Error('当前账号不明');const r=await req('/api/users/backup',{handle});const b=await r.blob();const h=new Uint8Array(await b.slice(0,4).arrayBuffer());if(h[0]!==80||h[1]!==75||!b.size)throw Error('返回内容并非 ZIP');output(b,'酒馆原生全量备份-'+stamp()+'.zip');status('原生备份已生成：'+Math.round(b.size/1024/1024*100)/100+' MB。请自行检查已下载的 ZIP；不会自动删除任何内容。')}catch(e){status('全量备份失败：'+e.message,true)}finally{setBusy(false);render()}}
-async function updates(){const url=prompt('设笺当前 v'+VERSION+'。尚未发布更新源；如果已获得作者的 HTTPS manifest.json 地址，可以填写后检查。','');if(!url)return;try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password)throw Error('仅接受 HTTPS 更新清单');const r=await fetch(u,{credentials:'omit',cache:'no-store',redirect:'error'});if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();if(!/^\d+\.\d+\.\d+$/.test(j.version))throw Error('无效版本号');const cmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]-y[i]}return 0};status(cmp(j.version,VERSION)>0?'发现新版本 '+j.version+'；请从作者发布页手动更新。':'当前已是最新或高于远端版本。')}catch(e){status('检查失败：'+e.message,true)}}
+const UPDATE_REPO='https://github.com/eveliayonnu/Extension-Persona-Manager';
+const LOCAL_FOLDER=decodeURIComponent(new URL('.',import.meta.url).pathname.split('/').filter(Boolean).at(-1)??'');
+function trustedRemote(url){
+  if(typeof url!=='string')return false;
+  const normalized=url.trim().replace(/\.git\/?$/i,'').replace(/\/$/,'').toLowerCase();
+  return normalized===UPDATE_REPO.toLowerCase()||normalized==='git@github.com:eveliayonnu/extension-persona-manager';
+}
+async function nativeUpdateRequest(path,target,timeout=20000){
+  const headers=context().getRequestHeaders();
+  const r=await fetch(path,{method:'POST',headers,credentials:'same-origin',cache:'no-store',body:JSON.stringify(target),signal:AbortSignal.timeout(timeout)});
+  if(!r.ok)throw Error('酒馆更新接口返回 '+r.status);
+  const result=await r.json();if(!result||result.error)throw Error('酒馆未确认更新结果');
+  return result;
+}
+async function updateTarget(){
+  fileId(LOCAL_FOLDER);
+  const res=await fetch('/api/extensions/discover',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(!res.ok)throw Error('酒馆扩展识别接口不可用');
+  const rows=await res.json();
+  if(!Array.isArray(rows))throw Error('酒馆扩展列表格式异常');
+  const matches=rows.filter(x=>x?.name==='third-party/'+LOCAL_FOLDER&&['local','global'].includes(x.type));
+  if(matches.length!==1)throw Error('无法唯一识别此插件的安装目录；请使用酒馆自己的扩展管理更新');
+  return {extensionName:matches[0].name.replace('third-party',''),global:matches[0].type==='global'};
+}
+async function getUpdateInfo(){
+  const target=await updateTarget(),info=await nativeUpdateRequest('/api/extensions/version',target);
+  if(!trustedRemote(info?.remoteUrl)||typeof info.isUpToDate!=='boolean')throw Error('当前安装不是已确认的设笺 Git 仓库，或 Git 远端不可用。请检查酒馆扩展管理。');
+  let remote=null;
+  const branch=String(info.currentBranchName??'');
+  if(branch&&branch.length<150&&!branch.includes('..')&&/^[\w./-]+$/.test(branch)){
+    try{
+      const u='https://raw.githubusercontent.com/eveliayonnu/Extension-Persona-Manager/'+encodeURIComponent(branch)+'/manifest.json';
+      const r=await fetch(u,{cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(6000)});
+      if(r.ok){const m=await r.json();if(/^\d+\.\d+\.\d+$/.test(m?.version))remote=m}
+    }catch{}
+  }
+  return {target,info,remote};
+}
+async function updates(quiet=false){
+  if(state.busy)return;
+  if(!quiet){setBusy(true);status('正在向酒馆检查设笺的 Git 更新…')}
+  try{
+    const {target,info,remote}=await getUpdateInfo();
+    if(quiet){if(!info.isUpToDate&&panel&&!state.busy)Q('update').textContent='发现更新'+(remote?' v'+remote.version:'');return}
+    if(info.isUpToDate){status('当前 v'+VERSION+'，Git 仓库已是最新。');return}
+    const notes=Array.isArray(remote?.update_notes)?remote.update_notes.filter(x=>typeof x==='string').slice(0,12).join('\n'):'';
+    const question='当前 v'+VERSION+'\n发现 Git 更新'+(remote?' v'+remote.version:'（远端版本号暂不可读）')+'\n'+(notes||'更新说明请查看仓库。')+'\n\n通过酒馆原生接口更新设笺？不会删除角色、归档或配置，完成后需刷新页面。';
+    if(!confirm(question)){status('已取消更新。');return}
+    assertIdle();
+    // Recheck the actual remote before permitting any write.
+    const checked=await nativeUpdateRequest('/api/extensions/version',target);
+    if(!trustedRemote(checked?.remoteUrl)||typeof checked.isUpToDate!=='boolean')throw Error('更新源已变化，请重新检查');
+    if(checked.isUpToDate){status('Git 仓库已是最新，请刷新页面。');return}
+    const result=await nativeUpdateRequest('/api/extensions/update',target,90000);
+    if(typeof result?.isUpToDate!=='boolean'&&!result?.shortCommitHash)throw Error('酒馆未确认更新结果，请在扩展管理检查');
+    status('酒馆已返回更新成功。请刷新页面应用更新。');
+    if(confirm('设笺更新成功，现在刷新页面吗？'))location.reload();
+  }catch(e){if(!quiet)status('检测/更新失败：'+e.message+'。如果是 ZIP 安装，请使用仓库链接通过酒馆扩展管理安装一次；不需要删除角色。',true)}
+  finally{if(!quiet){setBusy(false);render()}}
+}
+let autoChecked=false;
+function autoCheckUpdate(){
+  if(autoChecked)return;autoChecked=true;
+  try{const key='sj-persona-update-check',last=Number(localStorage.getItem(key)||0);if(Date.now()-last<6*3600000)return;localStorage.setItem(key,String(Date.now()))}catch{}
+  void updates(true);
+}
 // Isolate the dialog from SillyTavern and third-party theme selectors.
 const PANEL_CSS = `#sj-panel[hidden],#sj-panel [hidden]{display:none!important}#sj-panel:not([open]){display:none!important}
 :host{all:initial;color-scheme:light}
@@ -200,15 +324,15 @@ const PANEL_CSS = `#sj-panel[hidden],#sj-panel [hidden]{display:none!important}#
 #sj-panel .sj-body{display:flex;flex-direction:column;gap:9px;flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:1px 1px 8px}
 #sj-panel .sj-body>*{flex-shrink:0;min-width:0}
 #sj-panel button,#sj-panel select{touch-action:manipulation}
-#sj-panel *{box-sizing:border-box}#sj-panel h2{margin:0;font-size:21px;letter-spacing:.5px;color:#262827}#sj-panel h2 span{font-size:13px;color:#8b8d87;font-weight:500}#sj-panel small{display:block;color:#777c76;font-size:11px;font-weight:400}#sj-panel button,#sj-panel input,#sj-panel select,#sj-panel textarea{font:inherit;color:#262827;background:#fafaf8;border:1px solid #e6e8e1;border-radius:8px;padding:8px;min-width:0;text-shadow:none;box-shadow:none}#sj-panel button{cursor:pointer;min-height:34px}#sj-panel button:disabled{opacity:.45;cursor:not-allowed}#sj-panel .sj-head{display:flex;justify-content:space-between;align-items:center}#sj-panel .sj-close{font-size:22px;padding:1px 12px;background:#f7f7f4;border:0}#sj-panel .sj-nav{display:grid;grid-template-columns:1fr 1fr;gap:7px}#sj-panel .sj-nav button.on,#sj-panel .sj-primary{background:#52634f;border-color:#52634f;color:#fff;font-weight:600}#sj-panel .sj-search{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:5px}#sj-panel .sj-select{display:flex;gap:5px;align-items:center;flex-wrap:wrap}#sj-panel .sj-select button{font-size:11px;padding:6px}#sj-panel .sj-select span{margin-left:auto;font-size:12px;color:#71796d}#sj-panel .sj-list{flex:0 0 auto;min-height:125px;max-height:40vh;max-height:40dvh;overflow:auto;overscroll-behavior:contain;border:1px solid #eee;border-radius:10px;padding:0 8px;background:#fff}#sj-panel .sj-row{display:flex;gap:10px;align-items:center;min-height:65px;border-bottom:1px solid #f0f0eb;padding:8px 2px;cursor:pointer}#sj-panel .sj-row:last-child{border:0}#sj-panel .sj-row input[type=checkbox]{width:19px;height:19px;flex:none;accent-color:#52634f;margin:0}#sj-panel .sj-avatar{width:44px;height:44px;border-radius:50%;object-fit:cover;flex:none;background:#e9ede7}#sj-panel .sj-info{flex:1;min-width:0}#sj-panel .sj-info strong,#sj-panel .sj-info small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#sj-panel .sj-info strong{font-size:14px;color:#2b2d2b}#sj-panel .sj-empty{text-align:center;padding:30px;color:#888}#sj-panel .sj-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px}#sj-panel .sj-field{display:grid;gap:4px;font-size:12px;min-width:0}#sj-panel .sj-actions .sj-field{grid-column:1/-1}#sj-panel .sj-disabled{color:#8d8d85;background:#f4f4f1}#sj-panel .sj-more{border-top:1px solid #eee;padding-top:8px}#sj-panel .sj-more summary{cursor:pointer;color:#52634f;font-weight:600;font-size:12px}#sj-panel .sj-more[open]>*:not(summary){margin-top:8px}#sj-panel .sj-more>button,#sj-panel .sj-more textarea{width:100%}#sj-panel .sj-archive-row{padding:8px;display:flex;gap:8px;align-items:center;border:1px solid #eee;border-radius:8px;margin:4px 0}#sj-panel .sj-foot{display:grid;grid-template-columns:1fr 1fr;gap:5px}#sj-panel .sj-foot button{font-size:12px;padding:5px}#sj-panel #sj-status,#sj-panel #sj-download{grid-column:1/-1;overflow-wrap:anywhere;font-size:12px}#sj-panel #sj-status{max-height:100px;overflow:auto;color:#52634f}#sj-panel #sj-status.sj-error{color:#965044}#sj-panel #sj-download{color:#52634f;font-weight:650;text-decoration:underline}#sj-panel.sj-busy{cursor:progress}#sj-report-list{max-height:180px;overflow:auto;overscroll-behavior:contain}#sj-panel .sj-report-row{padding:7px 0;border-bottom:1px solid #eee;overflow-wrap:anywhere}#sj-report-summary{overflow-wrap:anywhere}@media(max-width:550px){#sj-panel{width:calc(100% - 14px);height:calc(100vh - 16px);height:calc(100dvh - 16px);padding:10px;border-radius:13px;gap:7px}#sj-panel .sj-body{gap:7px}#sj-panel .sj-list{min-height:110px;max-height:36vh;max-height:36dvh}#sj-panel .sj-search{grid-template-columns:minmax(0,1fr) 71px 70px}#sj-panel .sj-search select{padding:5px}#sj-panel .sj-avatar{width:39px;height:39px}#sj-panel .sj-row{min-height:57px}#sj-panel .sj-select{gap:3px}}
+#sj-panel *{box-sizing:border-box}#sj-panel h2{margin:0;font-size:21px;letter-spacing:.5px;color:#262827}#sj-panel h2 span{font-size:13px;color:#8b8d87;font-weight:500}#sj-panel small{display:block;color:#777c76;font-size:11px;font-weight:400}#sj-panel button,#sj-panel input,#sj-panel select,#sj-panel textarea{font:inherit;color:#262827;background:#fafaf8;border:1px solid #e6e8e1;border-radius:8px;padding:8px;min-width:0;text-shadow:none;box-shadow:none}#sj-panel button{cursor:pointer;min-height:34px}#sj-panel button:disabled{opacity:.45;cursor:not-allowed}#sj-panel .sj-head{display:flex;justify-content:space-between;align-items:center}#sj-panel .sj-close{font-size:22px;padding:1px 12px;background:#f7f7f4;border:0}#sj-panel .sj-nav{display:grid;grid-template-columns:1fr 1fr;gap:7px}#sj-panel .sj-nav button.on,#sj-panel .sj-primary{background:#52634f;border-color:#52634f;color:#fff;font-weight:600}#sj-panel .sj-search{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:5px}#sj-panel .sj-select{display:flex;gap:5px;align-items:center;flex-wrap:wrap}#sj-panel .sj-select button{font-size:11px;padding:6px}#sj-panel .sj-select span{margin-left:auto;font-size:12px;color:#71796d}#sj-panel .sj-list{flex:0 0 auto;min-height:125px;max-height:40vh;max-height:40dvh;overflow:auto;overscroll-behavior:contain;border:1px solid #eee;border-radius:10px;padding:0 8px;background:#fff}#sj-panel .sj-row{display:flex;gap:10px;align-items:center;min-height:65px;border-bottom:1px solid #f0f0eb;padding:8px 2px;cursor:pointer}#sj-panel .sj-row:last-child{border:0}#sj-panel .sj-row input[type=checkbox]{width:19px;height:19px;flex:none;accent-color:#52634f;margin:0}#sj-panel .sj-avatar{width:44px;height:44px;border-radius:50%;object-fit:cover;flex:none;background:#e9ede7}#sj-panel .sj-info{flex:1;min-width:0}#sj-panel .sj-info strong,#sj-panel .sj-info small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#sj-panel .sj-info strong{font-size:14px;color:#2b2d2b}#sj-panel .sj-empty{text-align:center;padding:30px;color:#888}#sj-panel .sj-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px}#sj-panel .sj-field{display:grid;gap:4px;font-size:12px;min-width:0}#sj-panel .sj-actions .sj-field{grid-column:1/-1}#sj-panel .sj-disabled{color:#8d8d85;background:#f4f4f1}#sj-panel .sj-more{border-top:1px solid #eee;padding-top:8px}#sj-panel .sj-more summary{cursor:pointer;color:#52634f;font-weight:600;font-size:12px}#sj-panel .sj-more[open]>*:not(summary){margin-top:8px}#sj-panel .sj-more>button,#sj-panel .sj-more textarea{width:100%}#sj-panel .sj-archive-row{padding:8px;display:flex;gap:8px;align-items:center;border:1px solid #eee;border-radius:8px;margin:4px 0}#sj-panel .sj-foot{display:grid;grid-template-columns:1fr 1fr;gap:5px}#sj-panel .sj-foot button{font-size:12px;padding:5px}#sj-panel #sj-status,#sj-panel #sj-download,#sj-panel #sj-volume-next{grid-column:1/-1;overflow-wrap:anywhere;font-size:12px}#sj-panel #sj-status{max-height:100px;overflow:auto;color:#52634f}#sj-panel #sj-status.sj-error{color:#965044}#sj-panel #sj-download{color:#52634f;font-weight:650;text-decoration:underline}#sj-panel.sj-busy{cursor:progress}#sj-report-list{max-height:180px;overflow:auto;overscroll-behavior:contain}#sj-panel .sj-report-row{padding:7px 0;border-bottom:1px solid #eee;overflow-wrap:anywhere}#sj-report-summary{overflow-wrap:anywhere}@media(max-width:550px){#sj-panel{width:calc(100% - 14px);height:calc(100vh - 16px);height:calc(100dvh - 16px);padding:10px;border-radius:13px;gap:7px}#sj-panel .sj-body{gap:7px}#sj-panel .sj-list{min-height:110px;max-height:36vh;max-height:36dvh}#sj-panel .sj-search{grid-template-columns:minmax(0,1fr) 71px 70px}#sj-panel .sj-search select{padding:5px}#sj-panel .sj-avatar{width:39px;height:39px}#sj-panel .sj-row{min-height:57px}#sj-panel .sj-select{gap:3px}}
 
 @media(max-height:400px){#sj-panel{padding:6px;gap:4px}#sj-panel .sj-head small{display:none}#sj-panel #sj-status{max-height:45px}#sj-panel .sj-body{gap:5px}#sj-panel .sj-list{min-height:85px}}
 `;
 function closePanel(){if(state.busy||!panel)return;if(typeof panel.close==='function'&&panel.open)panel.close();else panel.removeAttribute('open')}
 function showPanel(){if(panel.open||panel.hasAttribute('open'))return;try{if(typeof panel.showModal==='function'){panel.showModal();return}}catch(e){console.warn('[设笺] dialog fallback',e)}panel.setAttribute('open','')}
-function build(){const host=document.createElement('div');host.id='sj-persona-host';host.style.setProperty('position','fixed','important');host.style.setProperty('inset','0','important');host.style.setProperty('width','0','important');host.style.setProperty('height','0','important');host.style.setProperty('overflow','visible','important');host.style.setProperty('z-index','2147483000','important');host.style.setProperty('display','block','important');const root=host.attachShadow({mode:'open'});const style=document.createElement('style');style.textContent=PANEL_CSS;root.append(style);panel=el('dialog','sj-panel');panel.id='sj-panel';panel.setAttribute('aria-label','设笺 Persona');panel.addEventListener('cancel',e=>{e.preventDefault();closePanel()});panel.innerHTML='<header class="sj-head"><div><h2>设笺 <span>Persona</span></h2><small>v'+VERSION+' · 安全测试版</small></div><button id="sj-close" class="sj-close" aria-label="关闭" autofocus>×</button></header><div class="sj-nav"><button id="sj-tab-uu">UU 人设</button><button id="sj-tab-char">CHAR 角色</button></div><div class="sj-body"><div class="sj-search"><input id="sj-search" type="search" placeholder="搜索名称、描述或标签"><select id="sj-filter" aria-label="筛选"><option value="all">全部</option><option id="sj-favorite" value="favorite">收藏</option><option value="inactive">非当前</option><option value="selected">已选择</option></select><select id="sj-sort" aria-label="排序"><option value="name">名称</option><option id="sj-chats-sort" value="chats">聊天量</option></select></div><div class="sj-select"><button id="sj-all">全选结果</button><button id="sj-invert">反选结果</button><button id="sj-none">清空</button><span id="sj-count">已选 0 项</span></div><div id="sj-list" class="sj-list"></div><div class="sj-actions"><label class="sj-field">导出方式<select id="sj-out-format"><option value="archive">完整归档测试 ZIP</option><option value="raw">原始 PNG 角色卡</option><option value="json">JSON</option><option value="txt">UU TXT</option><option value="fleur">花笺加密 PNG</option></select></label><label id="sj-pw-wrap" class="sj-field" hidden>花笺密码<input id="sj-pw" type="password" autocomplete="new-password" placeholder="仅本次使用"></label><button id="sj-export" class="sj-primary">导出选中</button><button disabled class="sj-disabled" title="完整恢复尚未验证">批量删除 · 未开放</button></div><details class="sj-more" id="sj-export-report" hidden><summary id="sj-report-summary">归档报告</summary><div id="sj-report-list"></div><button id="sj-retry" hidden>重试未完成项（新 ZIP）</button><small>请保留之前的归档，重试不会合并或删除原数据。</small></details><details class="sj-more"><summary>验证备份与恢复测试</summary><button id="sj-verify">验证设笺归档 ZIP</button><input type="file" id="sj-zip" accept=".zip" hidden><div id="sj-archive-list" hidden></div><label class="sj-field">读取普通花笺 PNG 密码<input type="password" id="sj-import-pw" autocomplete="off"></label><button id="sj-import-fleur">选择花笺 PNG 解码</button><input type="file" id="sj-fleur-file" accept=".png" hidden><div id="sj-decoded-box" hidden><textarea readonly id="sj-decoded" rows="4"></textarea><button id="sj-restore-fleur" hidden>新建 UU 副本</button></div><button id="sj-full">酒馆原生全量备份</button><small>原版卡及聊天是珍贵资料。当前仅测试备份、校验与创建副本，不开放删除。</small></details></div><footer class="sj-foot"><button id="sj-refresh">刷新列表</button><button id="sj-update">检测更新</button><a id="sj-download" hidden></a><div id="sj-status" role="status" aria-live="polite"></div></footer>';root.append(panel);document.body.append(host);
-Q('close').onclick=closePanel;Q('tab-uu').onclick=()=>switchTab('uu');Q('tab-char').onclick=()=>switchTab('char');Q('search').oninput=e=>{state.search=e.target.value;render()};Q('filter').onchange=e=>{state.filter=e.target.value;render()};Q('sort').onchange=e=>{state.sort=e.target.value;render()};Q('all').onclick=()=>{filtered().forEach(r=>state.sel[state.tab].add(r.id));render()};Q('invert').onclick=()=>{for(const r of filtered()){const s=state.sel[state.tab];s.has(r.id)?s.delete(r.id):s.add(r.id)}render()};Q('none').onclick=()=>{state.sel[state.tab].clear();render()};Q('out-format').onchange=formatUi;Q('export').onclick=exportSelected;Q('retry').onclick=retryArchive;Q('refresh').onclick=()=>{render();status('已刷新')};Q('verify').onclick=()=>Q('zip').click();Q('zip').onchange=e=>{const f=e.target.files[0];e.target.value='';verifyFile(f)};Q('import-fleur').onclick=()=>Q('fleur-file').click();Q('fleur-file').onchange=e=>{const f=e.target.files[0];e.target.value='';importFleurFile(f)};Q('full').onclick=fullBackup;Q('update').onclick=updates;}
-async function open(tab){if(state.busy)return;if(!panel)build();showPanel();status('安全测试版：只导出与测试恢复，不删除任何角色。');switchTab(tab);await modules();if(panel.hasAttribute('open')&&!state.busy)render()}
+function build(){const host=document.createElement('div');host.id='sj-persona-host';host.style.setProperty('position','fixed','important');host.style.setProperty('inset','0','important');host.style.setProperty('width','0','important');host.style.setProperty('height','0','important');host.style.setProperty('overflow','visible','important');host.style.setProperty('z-index','2147483000','important');host.style.setProperty('display','block','important');const root=host.attachShadow({mode:'open'});const style=document.createElement('style');style.textContent=PANEL_CSS;root.append(style);panel=el('dialog','sj-panel');panel.id='sj-panel';panel.setAttribute('aria-label','设笺 Persona');panel.addEventListener('cancel',e=>{e.preventDefault();closePanel()});panel.innerHTML='<header class="sj-head"><div><h2>设笺 <span>Persona</span></h2><small>v'+VERSION+' · 安全测试版</small></div><button id="sj-close" class="sj-close" aria-label="关闭" autofocus>×</button></header><div class="sj-nav"><button id="sj-tab-uu">UU 人设</button><button id="sj-tab-char">CHAR 角色</button></div><div class="sj-body"><div class="sj-search"><input id="sj-search" type="search" placeholder="搜索名称、描述或标签"><select id="sj-filter" aria-label="筛选"><option value="all">全部</option><option id="sj-favorite" value="favorite">收藏</option><option value="inactive">非当前</option><option value="selected">已选择</option></select><select id="sj-sort" aria-label="排序"><option value="name">名称</option><option id="sj-chats-sort" value="chats">聊天量</option></select></div><div class="sj-select"><button id="sj-all">全选结果</button><button id="sj-invert">反选结果</button><button id="sj-none">清空</button><span id="sj-count">已选 0 项</span></div><div id="sj-list" class="sj-list"></div><div class="sj-actions"><label class="sj-field">导出方式<select id="sj-out-format"><option value="archive">完整归档测试 ZIP</option><option value="raw">原始 PNG 角色卡</option><option value="json">JSON</option><option value="txt">UU TXT</option><option value="fleur">花笺加密 PNG</option></select></label><label class="sj-field" id="sj-volume-wrap">分卷大小（自动）<select id="sj-volume-size"><option value="50">50 MiB</option><option value="100" selected>100 MiB（推荐）</option><option value="200">200 MiB</option></select></label><label id="sj-pw-wrap" class="sj-field" hidden>花笺密码<input id="sj-pw" type="password" autocomplete="new-password" placeholder="仅本次使用"></label><button id="sj-export" class="sj-primary">导出选中</button><button disabled class="sj-disabled" title="完整恢复尚未验证">批量删除 · 未开放</button></div><details class="sj-more" id="sj-export-report" hidden><summary id="sj-report-summary">归档报告</summary><div id="sj-report-list"></div><button id="sj-report-save">单独下载归档报告 TXT</button><button id="sj-retry" hidden>重试未完成项（新 ZIP）</button><small>请保留之前的归档，重试不会合并或删除原数据。</small></details><details class="sj-more"><summary>验证备份与恢复测试</summary><button id="sj-verify">验证设笺归档 ZIP</button><input type="file" id="sj-zip" accept=".zip" hidden><div id="sj-archive-list" hidden></div><label class="sj-field">读取普通花笺 PNG 密码<input type="password" id="sj-import-pw" autocomplete="off"></label><button id="sj-import-fleur">选择花笺 PNG 解码</button><input type="file" id="sj-fleur-file" accept=".png" hidden><div id="sj-decoded-box" hidden><textarea readonly id="sj-decoded" rows="4"></textarea><button id="sj-restore-fleur" hidden>新建 UU 副本</button></div><button id="sj-full">酒馆原生全量备份</button><small>原版卡及聊天是珍贵资料。当前仅测试备份、校验与创建副本，不开放删除。</small></details></div><footer class="sj-foot"><button id="sj-refresh">刷新列表</button><button id="sj-update">检测更新</button><a id="sj-download" hidden></a><button id="sj-volume-next" hidden>已下载本卷，继续</button><div id="sj-status" role="status" aria-live="polite"></div></footer>';root.append(panel);document.body.append(host);
+Q('close').onclick=closePanel;Q('tab-uu').onclick=()=>switchTab('uu');Q('tab-char').onclick=()=>switchTab('char');Q('search').oninput=e=>{state.search=e.target.value;render()};Q('filter').onchange=e=>{state.filter=e.target.value;render()};Q('sort').onchange=e=>{state.sort=e.target.value;render()};Q('all').onclick=()=>{filtered().forEach(r=>state.sel[state.tab].add(r.id));render()};Q('invert').onclick=()=>{for(const r of filtered()){const s=state.sel[state.tab];s.has(r.id)?s.delete(r.id):s.add(r.id)}render()};Q('none').onclick=()=>{state.sel[state.tab].clear();render()};Q('out-format').onchange=formatUi;Q('export').onclick=exportSelected;Q('retry').onclick=retryArchive;Q('report-save').onclick=downloadReport;Q('refresh').onclick=()=>{render();status('已刷新')};Q('verify').onclick=()=>Q('zip').click();Q('zip').onchange=e=>{const f=e.target.files[0];e.target.value='';verifyFile(f)};Q('import-fleur').onclick=()=>Q('fleur-file').click();Q('fleur-file').onchange=e=>{const f=e.target.files[0];e.target.value='';importFleurFile(f)};Q('full').onclick=fullBackup;Q('update').onclick=()=>updates(false);}
+async function open(tab){if(state.busy)return;if(!panel)build();showPanel();status('安全测试版：只导出与测试恢复，不删除任何角色。');switchTab(tab);await modules();if(panel.hasAttribute('open')&&!state.busy){render();autoCheckUpdate()}}
 function addEntry(container,id,tab,before=false){if(!container||document.getElementById(id))return;const b=el('button','sj-entry menu_button','设笺');b.id=id;b.type='button';b.title='设笺 · 批量管理 '+(tab==='uu'?'UU':'CHAR');b.onclick=()=>open(tab);before?container.before(b):container.append(b)}
 function mount(){addEntry($('#personas_backup')?.parentElement??$('#PersonaManagement'),'sj-entry-uu','uu');addEntry($('#rm_buttons_container')??$('#rm_button_bar'),'sj-entry-char','char');addEntry($('#extensionsMenu'),'sj-entry-menu','uu');if(!document.getElementById('sj-entry-uu')&&!document.getElementById('sj-entry-char')&&!document.getElementById('sj-entry-menu')&&!document.getElementById('sj-fallback')){const b=el('button','sj-fallback','设笺');b.id='sj-fallback';b.onclick=()=>open('uu');document.body.append(b)}}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();const observer=new MutationObserver(()=>{if(!$('#sj-entry-uu')||!$('#sj-entry-char')||!$('#sj-entry-menu'))mount()});observer.observe(document.body,{childList:true,subtree:true});setTimeout(()=>observer.disconnect(),60000);

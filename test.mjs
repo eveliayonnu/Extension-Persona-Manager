@@ -84,3 +84,40 @@ assert.throws(()=>archiveReport([{kind:'char',id:'x.png',name:'x'}],[],[]),/未�
 assert.ok(source.includes('disabled class="sj-disabled"'));
 assert.ok(!/\/api\/(characters|chats|avatars)\/delete/.test(source));
 console.log('Mixed batch, genuine empty list, ambiguous empty, retry, missing card, failed chat, partial manifest, UU regression, legacy ZIP and delete lock OK');
+
+// v0.1.3: independently verified volumes, including report-only failure volume.
+const mockVolumes=new Function(...Object.keys({...dependencies,stamp:()=> 'test-batch',resolveWorldName:x=>x}),section+'\nreturn archiveVolumes;')(...Object.values({...dependencies,stamp:()=> 'test-batch',resolveWorldName:x=>x}));
+const parts=[];
+const batchReport=await mockVolumes(selected,{target:1024*1024+1,onVolume:async(blob,info,last)=>{
+  const a=await verifyArchive(blob);
+  assert.equal(a.manifest.report.volume.index,info.index);
+  parts.push({info,last,manifest:a.manifest});
+}});
+assert.equal(parts.length,6);
+assert.equal(parts.at(-1).last,true);
+assert.ok(parts.slice(0,-1).every(p=>!p.last));
+assert.equal(batchReport.savedCount,5);
+assert.equal(batchReport.retryCount,3);
+assert.equal(batchReport.volumes.length,6);
+assert.equal(new Set(parts.map(p=>p.info.name)).size,6);
+assert.equal(parts.reduce((n,p)=>n+p.manifest.records.length,0),5);
+const worldSource=source.slice(source.indexOf('function resolveWorldName('),source.indexOf('async function getWorld('));
+const resolveName=new Function('fileId','worldMod',worldSource+'\nreturn resolveWorldName;')(fileId,{world_names:['a b','A  B','x_y','x／y']});
+assert.equal(resolveName('plain'),'plain');
+assert.equal(resolveName('a/ b'),'a b');
+assert.throws(()=>resolveName('x/y'),/唯一/);
+assert.throws(()=>resolveName('../secret'),/不安全/);
+// Extract updater without executing any actual network or server writes.
+const updater=source.slice(source.indexOf('const UPDATE_REPO='),source.indexOf('// Isolate the dialog')).replace(/const LOCAL_FOLDER=.*?;\n/,"const LOCAL_FOLDER='Extension-Persona-Manager';\n");
+const mockFetch=async(url,opts)=>{
+  if(url==='/api/extensions/discover')return {ok:true,json:async()=>[{name:'third-party/Extension-Persona-Manager',type:'local'}]};
+  if(url==='/api/extensions/version'){assert.deepEqual(JSON.parse(opts.body),{extensionName:'/Extension-Persona-Manager',global:false});return {ok:true,json:async()=>({remoteUrl:'https://github.com/eveliayonnu/Extension-Persona-Manager.git',isUpToDate:false,currentBranchName:'main'})}}
+  if(url.startsWith('https://raw.githubusercontent.com/'))return {ok:true,json:async()=>({version:'0.1.4',update_notes:['test']})};
+  throw Error('Unexpected network call '+url);
+};
+const updateTest=new Function('fileId','fetch','context','AbortSignal',updater+'\nreturn {trustedRemote,getUpdateInfo};')(fileId,mockFetch,()=>({getRequestHeaders:()=>({})}),AbortSignal);
+assert.equal(updateTest.trustedRemote('https://github.com/eveliayonnu/Extension-Persona-Manager.git'),true);
+assert.equal(updateTest.trustedRemote('https://github.com.evil.test/eveliayonnu/Extension-Persona-Manager'),false);
+assert.equal(updateTest.trustedRemote('https://github.com/eveliayonnu/other'),false);
+assert.equal((await updateTest.getUpdateInfo()).remote.version,'0.1.4');
+console.log('Volume splitting, per-volume and combined report, safe alias matching, Git update discovery and exact remote verification OK');
